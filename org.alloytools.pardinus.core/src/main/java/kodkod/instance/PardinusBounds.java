@@ -45,11 +45,13 @@ import kodkod.ast.Formula;
 import kodkod.ast.NaryFormula;
 import kodkod.ast.Node;
 import kodkod.ast.Relation;
+import kodkod.ast.RelationPredicate;
 import kodkod.engine.Evaluator;
 import kodkod.engine.Solution;
 import kodkod.engine.config.Reporter;
 import kodkod.engine.fol2sat.RelationCollector;
 import kodkod.engine.ltl2fol.TemporalTranslator;
+import kodkod.engine.ltl2fol.LTL2FOLTranslator;
 import kodkod.engine.fol2sat.ComplRelationReplacer;
 import kodkod.util.ints.SparseSequence;
 
@@ -886,6 +888,38 @@ public class PardinusBounds extends Bounds {
 		}
 		
 		/**
+		 * Evaluate a non-temporal bound using only its referenced relations. The
+		 * universe and integer bounds remain unchanged. In particular, UNIV and
+		 * IDEN still range over the full universe, and complemented relations use
+		 * the opposite bound just as in temporal resolution below.
+		 */
+		private TupleSet resolveStatic(Expression expression, Map<Relation, TupleSet> primary,
+				Map<Relation, TupleSet> opposite) {
+			Set<Relation> referenced = expression.accept(new RelationCollector(new HashSet<Node>()) {
+				@Override
+				public Set<Relation> visit(RelationPredicate predicate) {
+					// Keep the validation performed by the original temporal evaluator,
+					// even when the bound has no temporal operators.
+					LTL2FOLTranslator.translate(predicate, 0, false, new HashMap<Formula, Formula>());
+					return super.visit(predicate);
+				}
+			});
+			Map<Relation, TupleSet> values = new HashMap<Relation, TupleSet>();
+			for (Relation relation : referenced) {
+				TupleSet value = primary.get(relation);
+				if (value != null) values.put(relation, value);
+			}
+			for (Map.Entry<Relation, Relation> entry : compls.entrySet())
+				if (referenced.contains(entry.getValue()))
+					values.put(entry.getValue(), opposite.get(entry.getKey()));
+			for (Relation relation : referenced) {
+				TupleSet value = dereif.get(relation);
+				if (value != null) values.put(relation, value);
+			}
+			return new Evaluator(new Instance(universe(), values, intBounds())).evaluate(expression);
+		}
+
+		/**
 		 * Given the current constant bounds, resolves the lower symbolic bounds of a
 		 * relation. Assumes every dependency is already resolved. Relations under
 		 * differences are assumed to have been converted into their complement. Must
@@ -896,6 +930,8 @@ public class PardinusBounds extends Bounds {
 		 * @return the corresponding tuple set.
 		 */
 		private TupleSet resolveLower(Expression bound) {
+			if (!TemporalTranslator.hasTemporalOps(bound))
+				return resolveStatic(bound, lowers, uppers);
 			Map<Relation,TupleSet> us = new HashMap<Relation, TupleSet>();
 			us.putAll(lowers);
 			for (Relation r : symbolic.compls.keySet())
@@ -918,6 +954,8 @@ public class PardinusBounds extends Bounds {
 		 * @return the corresponding tuple set.
 		 */
 		private TupleSet resolveUpper(Expression e) {
+			if (!TemporalTranslator.hasTemporalOps(e))
+				return resolveStatic(e, uppers, lowers);
 			Map<Relation,TupleSet> us = new HashMap<Relation, TupleSet>();
 			us.putAll(uppers);
 			for (Relation r : symbolic.compls.keySet())
