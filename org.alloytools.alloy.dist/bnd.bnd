@@ -33,7 +33,7 @@ JPM-Command: alloy
     @${repo;slf4j.simple}, \
 	@${repo;org.eclipse.lsp4j}, \
     @${repo;org.eclipse.lsp4j.jsonrpc}, \
-    @${repo;com.google.gson}, \
+    @${repo;com.google.gson}!/!module-info.class, \
     @${repo;org.eclipse.equinox.common}, \
     @${repo;org.apache.commons.io}, \
 	LICENSES
