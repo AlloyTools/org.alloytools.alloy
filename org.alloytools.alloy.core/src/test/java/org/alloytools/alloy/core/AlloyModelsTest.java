@@ -1,6 +1,10 @@
 package org.alloytools.alloy.core;
 
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
 import org.junit.Test;
 
 import edu.mit.csail.sdg.alloy4.A4Reporter;
@@ -15,6 +19,33 @@ import edu.mit.csail.sdg.translator.A4Solution;
 import edu.mit.csail.sdg.translator.TranslateAlloyToKodkod;
 
 public class AlloyModelsTest {
+
+    @Test
+    public void testTemporalWitnessRequiresTwoSteps() throws Exception {
+        String model = "var sig Flag {}\n"
+                     + "pred changes { no Flag and eventually some Flag }\n"
+                     + "run changes for 1 but 1 steps\n"
+                     + "run changes for 1 but 1..2 steps\n";
+        CompModule world = CompUtil.parseEverything_fromString(A4Reporter.NOP, model);
+        A4Options options = new A4Options();
+
+        A4Solution oneStep = TranslateAlloyToKodkod.execute_command(A4Reporter.NOP, world.getAllReachableSigs(), world.getAllCommands().get(0), options);
+        assertFalse(oneStep.satisfiable());
+
+        A4Solution twoSteps = TranslateAlloyToKodkod.execute_command(A4Reporter.NOP, world.getAllReachableSigs(), world.getAllCommands().get(1), options);
+        assertTrue(twoSteps.satisfiable());
+        assertEquals(2, twoSteps.getTraceLength());
+    }
+
+    @Test
+    public void testOneStepTemporalWitnessStaysWithinBound() throws Exception {
+        CompModule world = CompUtil.parseEverything_fromString(A4Reporter.NOP,
+            "var sig Flag {}\nrun { always no Flag } for 0 but 1 steps\n");
+        A4Solution solution = TranslateAlloyToKodkod.execute_command(A4Reporter.NOP, world.getAllReachableSigs(), world.getAllCommands().get(0), new A4Options());
+
+        assertTrue(solution.satisfiable());
+        assertEquals(1, solution.getTraceLength());
+    }
 
     @Test
     public void testRecursion() throws Exception {
