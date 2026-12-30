@@ -20,7 +20,7 @@ jobs:
             dir: darwin/arm64
             file: electrod
             id: darwin-arm64
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             ocaml-compiler: 4.14.1
             dir: linux/amd64
             file: electrod
