@@ -10,17 +10,17 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-26-intel
             ocaml-compiler: 4.14.1
             dir: darwin/amd64
             file: electrod
             id: darwin-amd64
-          - os: macos-14
+          - os: macos-26
             ocaml-compiler: 4.14.1
             dir: darwin/arm64
             file: electrod
             id: darwin-arm64
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             ocaml-compiler: 4.14.1
             dir: linux/amd64
             file: electrod
