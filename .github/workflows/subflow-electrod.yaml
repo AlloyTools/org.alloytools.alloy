@@ -36,7 +36,7 @@ jobs:
           repository: alloytools/electrod
           ref: alloy
 
-      - uses: ocaml/setup-ocaml@v2
+      - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: ${{ matrix.ocaml-compiler }}
           opam-local-packages: |
