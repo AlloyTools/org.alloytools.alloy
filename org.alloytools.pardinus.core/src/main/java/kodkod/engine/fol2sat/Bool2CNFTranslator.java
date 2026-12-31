@@ -22,6 +22,7 @@
 package kodkod.engine.fol2sat;
 
 import static kodkod.engine.bool.Operator.AND;
+import java.util.ArrayDeque;
 import kodkod.engine.bool.BooleanConstant;
 import kodkod.engine.bool.BooleanFactory;
 import kodkod.engine.bool.BooleanFormula;
@@ -174,16 +175,40 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 		
 		if (circuit.op()==Operator.AND) { 
 			for(BooleanFormula input : circuit) { 
-				input.accept(this, null);
+				translateCircuit(input);
 			}
 			for(BooleanFormula input : circuit) { 
 				unaryClause[0] = input.label();
 				solver.addClause(unaryClause);
 			}
 		} else {
-			solver.addClause(circuit.accept(this, null));
+			translateCircuit(circuit);
+			solver.addClause(clause(circuit.label()));
 		}
 		return this;
+	}
+
+	private record GateFrame(BooleanFormula gate, boolean expanded) { }
+
+	/** Translate children before their parents without using the Java call stack. */
+	private void translateCircuit(BooleanFormula root) {
+		final ArrayDeque<GateFrame> pending = new ArrayDeque<>();
+		pending.push(new GateFrame(root, false));
+		while (!pending.isEmpty()) {
+			final GateFrame frame = pending.pop();
+			final BooleanFormula gate = frame.gate();
+			if (gate.op()==Operator.VAR || visited.contains(gate.label())) continue;
+			if (gate.op()==Operator.NOT) {
+				pending.push(new GateFrame(gate.input(0), false));
+			} else if (frame.expanded()) {
+				gate.accept(this, null);
+			} else {
+				pending.push(new GateFrame(gate, true));
+				for (int i = gate.size()-1; i >= 0; i--) {
+					pending.push(new GateFrame(gate.input(i), false));
+				}
+			}
+		}
 	}
 	
 	/**
@@ -228,8 +253,8 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 	 * o = AND(i1, i2, ... ik) ---> (i1 | !o) & (i2 | !o) & ... & (ik | !o) & (!i1 | !i2 | ... | !ik | o),
 	 * o = OR(i1, i2, ... ik)  ---> (!i1 | o) & (!i2 | o) & ... & (!ik | o) & (i1 | i2 | ... | ik | !o).
 	 * @return o: int[] | o.length = 1 && o.[0] = multigate.literal
-	 * @ensures if the multigate has not yet been visited, its children are visited
-	 * and the clauses are added to the solver connecting the multigate's literal to
+	 * @requires the gate's children have been translated by translateCircuit
+	 * @ensures if the multigate has not yet been visited, clauses are added to the solver connecting the multigate's literal to
 	 * its input literal, as described above.
 	 */
 	public final int[] visit(MultiGate multigate, Object arg) {  
@@ -245,7 +270,7 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 			final int output = oLit * -sgn;
 			int i = 0;
 			for(BooleanFormula input : multigate) {
-				int iLit = input.accept(this, arg)[0];
+				int iLit = input.label();
 				if (p) {
 					solver.addClause(clause(iLit * sgn, output));
 				}
@@ -266,16 +291,16 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 	 * gate's literal. The CNF clauses are generated according to the standard SAT to CNF translation:
 	 * o = ITE(i, t, e) ---> (!i | !t | o) & (!i | t | !o) & (i | !e | o) & (i | e | !o)
 	 * @return o: int[] | o.length = 1 && o.[0] = itegate.literal
-	 * @ensures if the itegate has not yet been visited, its children are visited
-	 * and the clauses are added to the solver connecting the multigate's literal to
+	 * @requires the gate's children have been translated by translateCircuit
+	 * @ensures if the itegate has not yet been visited, clauses are added to the solver connecting the multigate's literal to
 	 * its input literal, as described above.
 	 */
 	public final int[] visit(ITEGate itegate, Object arg) {
 		final int oLit = itegate.label();
 		if (visited.add(oLit)) {
-			final int i = itegate.input(0).accept(this, arg)[0];
-			final int t = itegate.input(1).accept(this, arg)[0];
-			final int e = itegate.input(2).accept(this, arg)[0];
+			final int i = itegate.input(0).label();
+			final int t = itegate.input(1).label();
+			final int e = itegate.input(2).label();
 			final boolean p = positive(oLit), n = negative(oLit);
 			if (p) {
 				solver.addClause(clause(-i, t, -oLit));
@@ -294,11 +319,11 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 	}
 
 	/** 
-	 * Returns the negation of the result of visiting negation.input, wrapped in an array.
+	 * Returns the negation's literal, whose input was translated by translateCircuit.
 	 * @return o: int[] | o.length = 1 && o[0] = - translate(negation.inputs)[0]
 	 * */
 	public final int[] visit(NotGate negation, Object arg) {
-		return clause(-negation.input(0).accept(this, arg)[0]);
+		return clause(negation.label());
 	}
 
 	/**
@@ -324,6 +349,8 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 		 */
 		private final int[] polarity;
 		private final Integer[] ints = { Integer.valueOf(3), Integer.valueOf(1), Integer.valueOf(2) };
+		private record PolarityFrame(BooleanFormula gate, Integer polarity) { }
+		private final ArrayDeque<PolarityFrame> pending = new ArrayDeque<>();
 
 		/**
 		 * Creates a new pdetector detector and applies it to the given circuit.
@@ -343,7 +370,11 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 		 * @return this
 		 */
 		PolarityDetector apply(BooleanFormula root) {
-			root.accept(this, ints[1]);
+			pending.push(new PolarityFrame(root, ints[1]));
+			while (!pending.isEmpty()) {
+				final PolarityFrame frame = pending.pop();
+				frame.gate().accept(this, frame.polarity());
+			}
 			return this;
 		}
 
@@ -383,8 +414,8 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 
 		public Object visit(MultiGate multigate, Integer arg) {
 			if (!visited(multigate, arg)) {
-				for(BooleanFormula input : multigate) {
-					input.accept(this, arg);
+				for(int i = multigate.size()-1; i >= 0; i--) {
+					pending.push(new PolarityFrame(multigate.input(i), arg));
 				}
 			}
 			return null;
@@ -393,15 +424,16 @@ abstract class Bool2CNFTranslator implements BooleanVisitor<int[], Object> {
 		public Object visit(ITEGate ite, Integer arg) {
 			if (!visited(ite, arg)) {
 				// the condition occurs both positively and negative in an ITE gate
-				ite.input(0).accept(this, ints[0]);
-				ite.input(1).accept(this, arg);
-				ite.input(2).accept(this, arg);
+				pending.push(new PolarityFrame(ite.input(2), arg));
+				pending.push(new PolarityFrame(ite.input(1), arg));
+				pending.push(new PolarityFrame(ite.input(0), ints[0]));
 			}
 			return null;
 		}
 
 		public Object visit(NotGate negation, Integer arg) {
-			return negation.input(0).accept(this, ints[3-arg]);
+			pending.push(new PolarityFrame(negation.input(0), ints[3-arg]));
+			return null;
 		}
 
 		public Object visit(BooleanVariable variable, Integer arg) {
