@@ -2283,35 +2283,42 @@ public final class CompModule extends Browsable implements Module {
             resolveMeta(root);
         // Reject name clash
         rejectNameClash(root.allModules);
-        // Typecheck the function bodies, assertions, and facts (which can refer
-        // to function declarations)
-        for (CompModule x : root.allModules) {
-            errors = x.resolveFuncBody(rep, errors, warns);
-            errors = x.resolveAssertions(rep, errors, warns);
-            errors = x.resolveFacts(root, rep, errors, warns);
-            // also, we can collect up all the exact sigs and add them to the
-            // root module's list of exact sigs
-            for (String n : x.exactParams) {
-                Sig sig = x.params.get(n);
-                if (sig != null) {
-                    if (sig.isVariable != null)
-                        errors = errors.make(new ErrorSyntax(root.opens.get(x.path).pos, "Module " + x.moduleName + " forces parameter to be exact but " + sig + " variable."));
-                    root.exactSigs.add(sig);
+        try {
+            for (CompModule module : root.allModules)
+                module.indexResolvedFields();
+            // Typecheck the function bodies, assertions, and facts (which can refer
+            // to function declarations)
+            for (CompModule x : root.allModules) {
+                errors = x.resolveFuncBody(rep, errors, warns);
+                errors = x.resolveAssertions(rep, errors, warns);
+                errors = x.resolveFacts(root, rep, errors, warns);
+                // also, we can collect up all the exact sigs and add them to the
+                // root module's list of exact sigs
+                for (String n : x.exactParams) {
+                    Sig sig = x.params.get(n);
+                    if (sig != null) {
+                        if (sig.isVariable != null)
+                            errors = errors.make(new ErrorSyntax(root.opens.get(x.path).pos, "Module " + x.moduleName + " forces parameter to be exact but " + sig + " variable."));
+                        root.exactSigs.add(sig);
+                    }
                 }
             }
+            if (!errors.isEmpty())
+                throw errors.pick();
+            // Typecheck the run/check commands (which can refer to function bodies
+            // and assertions)
+            root.resolveCommands(root.getAllReachableFacts());
+            if (!errors.isEmpty())
+                throw errors.pick();
+            for (ErrorWarning w : warns)
+                rep.warning(w);
+            for (Sig s : root.exactSigs)
+                rep.debug("Forced to be exact: " + s + "\n");
+            return root;
+        } finally {
+            for (CompModule module : root.allModules)
+                module.resolvedFieldsByName = null;
         }
-        if (!errors.isEmpty())
-            throw errors.pick();
-        // Typecheck the run/check commands (which can refer to function bodies
-        // and assertions)
-        root.resolveCommands(root.getAllReachableFacts());
-        if (!errors.isEmpty())
-            throw errors.pick();
-        for (ErrorWarning w : warns)
-            rep.warning(w);
-        for (Sig s : root.exactSigs)
-            rep.debug("Forced to be exact: " + s + "\n");
-        return root;
     }
 
     // ============================================================================================================================//
@@ -2331,6 +2338,34 @@ public final class CompModule extends Browsable implements Module {
 
     public void clearGlobals() {
         globals.clear();
+    }
+
+    // Populated only while resolving bodies, after all fields (including meta fields) exist.
+    // Clear before returning so callers may still extend signatures and parse expressions.
+    private Map<String,List<Field>> resolvedFieldsByName;
+
+    private void indexResolvedFields() {
+        resolvedFieldsByName = new LinkedHashMap<String,List<Field>>();
+        for (Sig sig : sigs.values())
+            for (Field field : sig.getFields())
+                if (field.isMeta == null)
+                    resolvedFieldsByName.computeIfAbsent(field.label, key -> new ArrayList<Field>()).add(field);
+    }
+
+    private List<Field> fieldsNamed(String name, boolean includePrivateSigs) {
+        if (resolvedFieldsByName != null) {
+            List<Field> fields = resolvedFieldsByName.get(name);
+            return fields == null ? java.util.Collections.<Field>emptyList() : fields;
+        }
+        List<Field> fields = null;
+        for (Sig sig : sigs.values())
+            if (includePrivateSigs || sig.isPrivate == null)
+                for (Field field : sig.getFields())
+                    if (field.isMeta == null && field.label.equals(name)) {
+                        if (fields == null) fields = new ArrayList<Field>();
+                        fields.add(field);
+                    }
+        return fields == null ? java.util.Collections.<Field>emptyList() : fields;
     }
 
     /**
@@ -2413,36 +2448,34 @@ public final class CompModule extends Browsable implements Module {
         // (2) But can refer to anything else visible.
         // All else: we can call, and can refer to anything visible.
         for (CompModule m : getAllNameableModules())
-            for (Sig s : m.sigs.values())
-                if (m == this || s.isPrivate == null)
-                    for (Field f : s.getFields())
-                        if (f.isMeta == null && (m == this || f.isPrivate == null) && f.label.equals(name))
-                            if (resolution == 1) {
-                                Expr x = null;
-                                if (rootsig == null) {
-                                    x = ExprUnary.Op.NOOP.make(pos, f, null, 0);
-                                } else if (rootsig.isSameOrDescendentOf(f.sig)) {
-                                    x = ExprUnary.Op.NOOP.make(pos, f, null, 0);
-                                    if (fullname.charAt(0) != '@')
-                                        x = THIS.join(x);
-                                } else if (rootfield == null || rootfield.expr.mult() == ExprUnary.Op.EXACTLYOF) {
-                                    x = ExprUnary.Op.NOOP.make(pos, f, null, 1);
-                                } // penalty of 1
-                                if (x != null) {
-                                    ch.add(x);
-                                    re.add("field " + f.sig.label + " <: " + f.label);
-                                }
-                            } else if (rootfield == null || rootsig.isSameOrDescendentOf(f.sig)) {
-                                Expr x0 = ExprUnary.Op.NOOP.make(pos, f, null, 0);
-                                if (resolution == 2 && THIS != null && fullname.charAt(0) != '@' && f.type().firstColumnOverlaps(THIS.type())) {
-                                    ch.add(THIS.join(x0));
-                                    re.add("field " + f.sig.label + " <: this." + f.label);
-                                    if (rootsig != null)
-                                        continue;
-                                }
-                                ch.add(x0);
-                                re.add("field " + f.sig.label + " <: " + f.label);
-                            }
+            for (Field f : m.fieldsNamed(name, m == this))
+                if ((m == this || f.sig.isPrivate == null) && f.isMeta == null && (m == this || f.isPrivate == null))
+                    if (resolution == 1) {
+                        Expr x = null;
+                        if (rootsig == null) {
+                            x = ExprUnary.Op.NOOP.make(pos, f, null, 0);
+                        } else if (rootsig.isSameOrDescendentOf(f.sig)) {
+                            x = ExprUnary.Op.NOOP.make(pos, f, null, 0);
+                            if (fullname.charAt(0) != '@')
+                                x = THIS.join(x);
+                        } else if (rootfield == null || rootfield.expr.mult() == ExprUnary.Op.EXACTLYOF) {
+                            x = ExprUnary.Op.NOOP.make(pos, f, null, 1);
+                        } // penalty of 1
+                        if (x != null) {
+                            ch.add(x);
+                            re.add("field " + f.sig.label + " <: " + f.label);
+                        }
+                    } else if (rootfield == null || rootsig.isSameOrDescendentOf(f.sig)) {
+                        Expr x0 = ExprUnary.Op.NOOP.make(pos, f, null, 0);
+                        if (resolution == 2 && THIS != null && fullname.charAt(0) != '@' && f.type().firstColumnOverlaps(THIS.type())) {
+                            ch.add(THIS.join(x0));
+                            re.add("field " + f.sig.label + " <: this." + f.label);
+                            if (rootsig != null)
+                                continue;
+                        }
+                        ch.add(x0);
+                        re.add("field " + f.sig.label + " <: " + f.label);
+                    }
         if (rootsig == null || rootfield == null) {
             List<PrimSig> children = null;
             try {
